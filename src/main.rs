@@ -75,7 +75,7 @@ struct DeployArgs {
     #[arg(long)]
     name: Option<String>,
     /// How to pay.
-    #[arg(long, value_enum, default_value_t = Pay::Usdc)]
+    #[arg(long, value_enum, default_value_t = Pay::Zec)]
     pay: Pay,
     /// Don't ask for confirmation.
     #[arg(short, long)]
@@ -104,6 +104,8 @@ impl Class {
 
 #[derive(Clone, Copy, ValueEnum)]
 enum Pay {
+    /// Shielded Zcash (default).
+    Zec,
     Usdc,
     Usdt,
     Dot,
@@ -112,6 +114,7 @@ enum Pay {
 impl Pay {
     fn method(self) -> &'static str {
         match self {
+            Pay::Zec => "zcash",
             Pay::Usdc => "usdc_polkadot",
             Pay::Usdt => "usdt_polkadot",
             Pay::Dot => "dot",
@@ -294,6 +297,7 @@ fn amount_label(method: &str, amount: &str) -> String {
         "usdc_polkadot" => format!("{:.2} USDC", n / 1e6),
         "usdt_polkadot" => format!("{:.2} USDT", n / 1e6),
         "dot" => format!("{:.4} DOT", n / 1e10),
+        "zcash" => format!("{:.8} ZEC", n / 1e8),
         _ => format!("{amount} ({method})"),
     }
 }
@@ -491,9 +495,18 @@ fn deploy(cli: &Cli, a: &DeployArgs) -> Result<()> {
         } else {
             let p = &order["payment"];
             let method = p["method"].as_str().unwrap_or("");
-            println!("\nSend exactly {} to", amount_label(method, p["amount"].as_str().unwrap_or("0")));
-            println!("  {}", p["destination"].as_str().unwrap_or("?"));
-            println!("on Polkadot Asset Hub. This pays the first month.\n");
+            let amount = p["amount"].as_str().unwrap_or("0");
+            let dest = p["destination"].as_str().unwrap_or("?");
+            println!("\nSend exactly {} to", amount_label(method, amount));
+            println!("  {dest}");
+            if method == "zcash" {
+                let zec = amount.parse::<f64>().unwrap_or(0.0) / 1e8;
+                println!("(shielded, made for this order). Or open in your wallet:");
+                println!("  zcash:{dest}?amount={zec:.8}");
+                println!("This pays the first month.\n");
+            } else {
+                println!("on Polkadot Asset Hub. This pays the first month.\n");
+            }
         }
     }
     if a.no_wait {

@@ -25,7 +25,7 @@ Use another key with `--key ~/.ssh/other.pub` or `ROTKO_KEY`.
 ## Deploy
 
 ```sh
-rotko deploy --cpu zen4 --vcpu 2 --ram 8 --disk 200 --ipv4 --pay usdc
+rotko deploy --cpu zen4 --vcpu 2 --ram 8 --disk 200 --ipv4
 ```
 
 | flag | values |
@@ -36,11 +36,11 @@ rotko deploy --cpu zen4 --vcpu 2 --ram 8 --disk 200 --ipv4 --pay usdc
 | `--disk` | total NVMe GB, 25 included, up to 2048 |
 | `--dedicated` | pinned cores (1 vCPU or more) |
 | `--ipv4` | add a public IPv4 address |
-| `--pay` | `usdc` (default), `usdt`, `dot` |
+| `--pay` | `zec` (default, shielded), `usdc`, `usdt`, `dot` |
 
 The server gets the same SSH key you signed in with. If your account balance
-covers the first month it is used; otherwise `rotko` prints the exact amount and
-a one-time deposit address, waits for the payment, and prints the `ssh` command
+covers the first month it is used; otherwise `rotko` prints the exact amount,
+a shielded Zcash address made for this order and a `zcash:` link for your wallet, waits for the payment, and prints the `ssh` command
 once the server is up. `--no-wait` returns right after ordering.
 
 Every command takes `--json` for scripting.

@@ -217,7 +217,7 @@ fn pubkey_path(explicit: &Option<PathBuf>) -> Result<PathBuf> {
             return Ok(p);
         }
     }
-    bail!("no SSH key found in ~/.ssh. Create one with `ssh-keygen -t ed25519` or pass --key")
+    bail!("no SSH key found in ~/.ssh. Create a separate one with `ssh-keygen -t ed25519 -f ~/.ssh/rotko` (your other keys stay untouched) and pass --key ~/.ssh/rotko.pub")
 }
 
 /// Sign `message` with ssh-keygen. Uses the private key next to the .pub when

@@ -45,6 +45,25 @@ once the server is up. `--no-wait` returns right after ordering.
 
 Every command takes `--json` for scripting.
 
+## Pay from zcli (scripts and AI agents)
+
+With [zcli](https://github.com/rotkonetworks/zcli) holding the price plus about
+0.0001 ZEC for the fee, one command orders, pays and waits:
+
+```sh
+# rehearse: builds and proves the payment, sends nothing
+rotko deploy --vcpu 1 --ram 2 --disk 50 -y --json --pay-with-zcli --dry-run-payment
+
+# for real
+rotko deploy --vcpu 1 --ram 2 --disk 50 -y --json --pay-with-zcli
+# {"order":{"status":"active",...},"vm":{...},"ssh":"ssh root@...","payment":{"txid":"..."}}
+```
+
+`rotko` runs `zcli --json transaction send <amount> <address> --memo "rotko order <id>"`
+with the exact invoice amount. An order left unpaid can be paid later with
+`rotko pay <order-id> --pay-with-zcli`. Use `ROTKO_ZCLI` to point at another
+zcli binary. With `--json`, failures exit 1 and print `{"error": "..."}`.
+
 ## Build
 
 ```sh

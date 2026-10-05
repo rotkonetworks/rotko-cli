@@ -45,6 +45,15 @@ enum Cmd {
     Deploy(DeployArgs),
     /// Check an order (payment and provisioning status).
     Status { order: String },
+    /// Pay an existing Zcash order from your zcli wallet and wait for the server.
+    Pay {
+        order: String,
+        #[command(flatten)]
+        zcli: ZcliPay,
+        /// Don't wait for the server after paying.
+        #[arg(long)]
+        no_wait: bool,
+    },
     /// List your servers.
     Ls,
     /// Open an SSH session to one of your servers.
@@ -83,6 +92,23 @@ struct DeployArgs {
     /// Don't wait for payment and provisioning.
     #[arg(long)]
     no_wait: bool,
+    #[command(flatten)]
+    zcli: ZcliPay,
+}
+
+/// Pay a Zcash invoice from your own zcli wallet, without leaving the terminal.
+#[derive(clap::Args, Clone)]
+struct ZcliPay {
+    /// Pay the shielded invoice with `zcli tx send` (your zcli wallet must hold
+    /// the amount plus the network fee).
+    #[arg(long)]
+    pay_with_zcli: bool,
+    /// Build and prove the zcli payment but don't broadcast it.
+    #[arg(long, requires = "pay_with_zcli")]
+    dry_run_payment: bool,
+    /// zcli binary.
+    #[arg(long, env = "ROTKO_ZCLI", default_value = "zcli")]
+    zcli_bin: String,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -400,6 +426,24 @@ fn run(cli: Cli) -> Result<()> {
             });
         }
         Cmd::Deploy(a) => deploy(&cli, a)?,
+        Cmd::Pay { order, zcli, no_wait } => {
+            let c = signed_in(&cli)?;
+            let o = c.get(&format!("/v1/orders/{order}"))?;
+            if o["status"].as_str() != Some("pending_payment") {
+                bail!("order {order} is {}, nothing to pay", o["status"].as_str().unwrap_or("?"));
+            }
+            if !zcli.pay_with_zcli {
+                bail!("add --pay-with-zcli to pay from your zcli wallet");
+            }
+            let paid = zcli_pay(zcli, &o, cli.json)?;
+            if zcli.dry_run_payment || *no_wait {
+                print(cli.json, &json!({ "order": o, "payment": paid, "dry_run": zcli.dry_run_payment }), || {
+                    println!("{}", if zcli.dry_run_payment { "Dry run OK. Nothing was sent." } else { "Payment sent." });
+                });
+                return Ok(());
+            }
+            finish(&c, &cli, order, paid)?;
+        }
         Cmd::Status { order } => {
             let c = signed_in(&cli)?;
             let o = c.get(&format!("/v1/orders/{order}"))?;
@@ -434,6 +478,63 @@ fn run(cli: Cli) -> Result<()> {
             std::process::exit(status.code().unwrap_or(1));
         }
     }
+    Ok(())
+}
+
+/// Send the exact invoice amount to the order's shielded address with zcli.
+/// Returns the txid (or the dry-run report).
+fn zcli_pay(z: &ZcliPay, order: &Value, quiet: bool) -> Result<Value> {
+    let p = &order["payment"];
+    if p["method"].as_str() != Some("zcash") {
+        bail!("order {} isn't a Zcash order; --pay-with-zcli only pays Zcash invoices", order["id"]);
+    }
+    let zat: u64 = p["amount"].as_str().unwrap_or("0").parse().unwrap_or(0);
+    let dest = p["destination"].as_str().unwrap_or_default();
+    if zat == 0 || dest.is_empty() {
+        bail!("order has no payable Zcash invoice");
+    }
+    let zec = format!("{}.{:08}", zat / 100_000_000, zat % 100_000_000);
+    let memo = format!("rotko order {}", order["id"].as_str().unwrap_or(""));
+    let mut cmd = Command::new(&z.zcli_bin);
+    cmd.args(["--json", "transaction", "send", &zec, dest, "--memo", &memo]);
+    if z.dry_run_payment {
+        cmd.arg("--dry-run");
+    }
+    if !quiet {
+        eprintln!("  paying {zec} ZEC with zcli{}…", if z.dry_run_payment { " (dry run)" } else { "" });
+    }
+    let out = cmd
+        .stdin(Stdio::null())
+        .output()
+        .with_context(|| format!("can't run {} (install zcli or set ROTKO_ZCLI)", z.zcli_bin))?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let parsed: Value = serde_json::from_str(stdout.trim()).unwrap_or(json!({ "raw": stdout.trim() }));
+    if !out.status.success() || parsed.get("error").is_some() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stderr_json: Value = serde_json::from_str(stderr.trim()).unwrap_or(Value::Null);
+        let why = parsed["error"]
+            .as_str()
+            .or(stderr_json["error"].as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| stderr.trim().to_string());
+        bail!("zcli payment failed: {why}");
+    }
+    Ok(parsed)
+}
+
+/// Wait for an order to finish provisioning and report how to reach it.
+fn finish(c: &Client, cli: &Cli, id: &str, extra: Value) -> Result<()> {
+    let done = wait_for_order(c, id, cli.json)?;
+    let vmid = done["vmid"].as_u64().unwrap_or(0) as u32;
+    let vm = find_vm(c, vmid).unwrap_or(json!({ "vmid": vmid }));
+    let ssh = ssh_command(&vm);
+    print(cli.json, &json!({ "order": done, "vm": vm, "ssh": ssh, "payment": extra }), || {
+        println!("\nServer {vmid} is running.");
+        match &ssh {
+            Some(cmd) => println!("  {cmd}"),
+            None => println!("  Its address will show in `rotko ls` in a moment."),
+        }
+    });
     Ok(())
 }
 
@@ -484,11 +585,21 @@ fn deploy(cli: &Cli, a: &DeployArgs) -> Result<()> {
     let on_credit = account["available_usd"].as_f64().unwrap_or(0.0) >= price
         && c.post(&format!("/v1/me/orders/{id}/settle-credit"), json!({})).is_ok();
 
-    if cli.json && a.no_wait {
-        println!("{}", serde_json::to_string_pretty(&order)?);
-        return Ok(());
-    }
-    if !cli.json {
+    // Pay from the local zcli wallet when asked (Zcash orders only).
+    let mut paid = Value::Null;
+    if a.zcli.pay_with_zcli && !on_credit {
+        if !cli.json {
+            println!("Order {id}: {}/mo", usd(price));
+        }
+        paid = zcli_pay(&a.zcli, &order, cli.json)?;
+        if a.zcli.dry_run_payment {
+            print(cli.json, &json!({ "order": order, "payment": paid, "dry_run": true }), || {
+                println!("Dry run OK: the payment builds and proves. Nothing was sent.");
+                println!("Pay for real with `rotko pay {id} --pay-with-zcli`.");
+            });
+            return Ok(());
+        }
+    } else if !cli.json {
         println!("Order {id}: {}/mo", usd(price));
         if on_credit {
             println!("Paid from your account balance.");
@@ -503,6 +614,7 @@ fn deploy(cli: &Cli, a: &DeployArgs) -> Result<()> {
                 let zec = amount.parse::<f64>().unwrap_or(0.0) / 1e8;
                 println!("(shielded, made for this order). Or open in your wallet:");
                 println!("  zcash:{dest}?amount={zec:.8}");
+                println!("Or let rotko pay it: `rotko pay {id} --pay-with-zcli`.");
                 println!("This pays the first month.\n");
             } else {
                 println!("on Polkadot Asset Hub. This pays the first month.\n");
@@ -510,25 +622,23 @@ fn deploy(cli: &Cli, a: &DeployArgs) -> Result<()> {
         }
     }
     if a.no_wait {
-        println!("Check progress with `rotko status {id}`.");
+        print(cli.json, &json!({ "order": order, "payment": paid }), || {
+            println!("Check progress with `rotko status {id}`.");
+        });
         return Ok(());
     }
-    let done = wait_for_order(&c, &id, cli.json)?;
-    let vmid = done["vmid"].as_u64().unwrap_or(0) as u32;
-    let vm = find_vm(&c, vmid).unwrap_or(json!({ "vmid": vmid }));
-    print(cli.json, &json!({ "order": done, "vm": vm }), || {
-        println!("\nServer {vmid} is running.");
-        match ssh_command(&vm) {
-            Some(cmd) => println!("  {cmd}"),
-            None => println!("  Its address will show in `rotko ls` in a moment."),
-        }
-    });
-    Ok(())
+    finish(&c, cli, &id, paid)
 }
 
 fn main() {
-    if let Err(e) = run(Cli::parse()) {
-        eprintln!("rotko: {e:#}");
+    let cli = Cli::parse();
+    let json_out = cli.json;
+    if let Err(e) = run(cli) {
+        if json_out {
+            println!("{}", json!({ "error": format!("{e:#}") }));
+        } else {
+            eprintln!("rotko: {e:#}");
+        }
         std::process::exit(1);
     }
 }

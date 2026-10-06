@@ -508,7 +508,12 @@ fn zcli_pay(z: &ZcliPay, order: &Value, quiet: bool) -> Result<Value> {
         .output()
         .with_context(|| format!("can't run {} (install zcli or set ROTKO_ZCLI)", z.zcli_bin))?;
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let parsed: Value = serde_json::from_str(stdout.trim()).unwrap_or(json!({ "raw": stdout.trim() }));
+    let mut parsed: Value =
+        serde_json::from_str(stdout.trim()).unwrap_or(json!({ "raw": stdout.trim() }));
+    // The raw transaction is kilobytes of hex nobody needs in a deploy report.
+    if let Some(o) = parsed.as_object_mut() {
+        o.remove("tx_hex");
+    }
     if !out.status.success() || parsed.get("error").is_some() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let stderr_json: Value = serde_json::from_str(stderr.trim()).unwrap_or(Value::Null);

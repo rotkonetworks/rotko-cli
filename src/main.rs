@@ -495,6 +495,22 @@ fn zcli_pay(z: &ZcliPay, order: &Value, quiet: bool) -> Result<Value> {
     }
     let zec = format!("{}.{:08}", zat / 100_000_000, zat % 100_000_000);
     let memo = format!("rotko order {}", order["id"].as_str().unwrap_or(""));
+    // Catch the wallet up first: a wallet that hasn't seen its own last spend
+    // builds a transaction from a spent note and the network rejects it.
+    if !quiet {
+        eprintln!("  syncing zcli wallet…");
+    }
+    let sync = Command::new(&z.zcli_bin)
+        .args(["--json", "init", "sync"])
+        .stdin(Stdio::null())
+        .output()
+        .with_context(|| format!("can't run {} (install zcli or set ROTKO_ZCLI)", z.zcli_bin))?;
+    if !sync.status.success() {
+        bail!(
+            "zcli wallet sync failed: {}",
+            String::from_utf8_lossy(&sync.stderr).trim()
+        );
+    }
     let mut cmd = Command::new(&z.zcli_bin);
     cmd.args(["--json", "transaction", "send", &zec, dest, "--memo", &memo]);
     if z.dry_run_payment {

@@ -130,3 +130,34 @@ fn main() -> anyhow::Result<()> {
 ```sh
 cargo build --release   # target/release/rotko
 ```
+
+## Protobuf API Definitions & `rotko-client` Crate
+
+`rotko-client/proto/rotko/v1/cloud.proto` is the canonical protobuf source of truth for the Rotko Cloud API, compiled via `rotko-proto-gen` into `rotko-client/src/gen/rotko.v1.rs` and `rotko-client/proto/rotko.v1.pb`.
+
+Downstream Rust repositories can depend directly on the async proto-typed `rotko-client` crate (or use the blocking `rotko` crate, which re-exports `rotko::proto` and `rotko::rotko_client`):
+
+```toml
+[dependencies]
+rotko-client = { git = "https://github.com/rotkonetworks/rotko-cli", package = "rotko-client" }
+```
+
+### OpenAPI <-> Proto Sync Lint
+
+Run the CI lint locally to verify `cloud.proto` and its generated Rust types/descriptor stay in sync with `https://api.rotko.net/v1/openapi.json`:
+
+```sh
+just rotko-proto-lint
+# or offline against a saved fixture:
+python3 scripts/ci/rotko-openapi-proto-lint.py --fixture openapi.json
+```
+
+Regenerate generated files after editing `cloud.proto`:
+
+```sh
+just rotko-proto-gen
+```
+
+## Local Stdio MCP Server
+
+`rotko mcp` runs a line-delimited JSON-RPC 2.0 MCP server (`2025-03-26`) backed by `rotko.v1` proto types, exposing 18 tools (`rotko_plan`, `rotko_catalog`, `rotko_quote`, `rotko_account`, `rotko_trial`, `rotko_deploy`, `rotko_pay`, `rotko_order_status`, `rotko_vms`, `rotko_vm_manage`, `rotko_instances`, `rotko_instance_manage`, `rotko_disks`, `rotko_snapshots`, `rotko_firewall`, `rotko_ssh_keys`, `rotko_images`, `rotko_vpcs`). Paid and destructive actions default to dry-run or require `confirm: true`.

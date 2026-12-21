@@ -1,0 +1,47 @@
+name: proto-lint
+
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+      - main
+      - 'feat/**'
+  schedule:
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  proto-lint:
+    name: OpenAPI proto sync & workspace tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: install protoc
+        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
+
+      - name: install rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ runner.os }}-proto-lint-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-proto-lint-cargo-
+
+      - name: run workspace tests
+        run: cargo test --workspace --locked
+
+      - name: lint proto against live Rotko OpenAPI spec
+        run: python3 scripts/ci/rotko-openapi-proto-lint.py

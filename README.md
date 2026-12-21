@@ -12,6 +12,28 @@ rotko ls
 rotko ssh 1074
 ```
 
+## Install
+
+**Linux / macOS:**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/rotkonetworks/rotko-cli/master/install.sh | sh
+```
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/rotkonetworks/rotko-cli/master/install.ps1 | iex
+```
+
+**Cargo (from source):**
+
+```sh
+cargo install --git https://github.com/rotkonetworks/rotko-cli
+```
+
+Prebuilt binaries and `sha256sums.txt` are published on [GitHub Releases](https://github.com/rotkonetworks/rotko-cli/releases). Set `ROTKO_VERSION` (e.g. `v0.1.0`) or `ROTKO_INSTALL_DIR` to customize the install.
+
 ## How sign-in works
 
 `rotko auth` asks the API for a one-time challenge, signs it with
@@ -103,13 +125,7 @@ fn main() -> anyhow::Result<()> {
 }
 ```
 
-## Install
-
-```sh
-cargo install --git https://github.com/rotkonetworks/rotko-cli
-```
-
-Or build from a local checkout:
+## Build
 
 ```sh
 cargo build --release   # target/release/rotko

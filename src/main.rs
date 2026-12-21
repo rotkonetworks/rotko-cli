@@ -4,40 +4,59 @@
 //! signs it (so ssh-agent, passphrases and hardware keys all just work), and the
 //! session token is cached in ~/.config/rotko/session.json.
 
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-const SSH_NAMESPACE: &str = "rotko.net";
+pub(crate) use rotko::{
+    build_vm_config_from_json, default_pubkey_path as pubkey_path, presets_json, ssh_command,
+    Client, DEFAULT_API_URL,
+};
+
+mod mcp;
 
 #[derive(Parser)]
 #[command(name = "rotko", version, about = "Rotko Cloud from the terminal")]
-struct Cli {
+pub(crate) struct Cli {
     /// API base URL.
-    #[arg(long, env = "ROTKO_API", default_value = "https://api.rotko.net", global = true)]
-    api: String,
+    #[arg(long, env = "ROTKO_API", default_value = DEFAULT_API_URL, global = true)]
+    pub(crate) api: String,
     /// SSH public key to sign in with (default: first of ~/.ssh/id_ed25519.pub,
     /// id_ecdsa.pub, id_rsa.pub).
     #[arg(long, env = "ROTKO_KEY", global = true)]
-    key: Option<PathBuf>,
+    pub(crate) key: Option<PathBuf>,
     /// Print machine-readable JSON instead of text.
     #[arg(long, global = true)]
-    json: bool,
+    pub(crate) json: bool,
     #[command(subcommand)]
     cmd: Cmd,
+}
+
+#[cfg(test)]
+impl Cli {
+    pub(crate) fn test_default() -> Self {
+        Self {
+            api: "https://api.rotko.net".into(),
+            key: None,
+            json: true,
+            cmd: Cmd::Mcp,
+        }
+    }
 }
 
 #[derive(Subcommand)]
 enum Cmd {
     /// Sign in with your SSH key.
     Auth,
-    /// Show the rate card.
+    /// Print a session Bearer token (for remote MCP or HTTP API clients).
+    Token,
+    /// Run a local stdio MCP server for AI agents (Claude Code, Cursor, Hermes, etc.).
+    Mcp,
+    /// Show the rate card and starter presets.
     Price,
     /// Launch a free 30-minute trial VM.
     Trial,
@@ -58,22 +77,57 @@ enum Cmd {
     Ls,
     /// Open an SSH session to one of your servers.
     Ssh { vmid: u32 },
+    /// Mint a 60-second authenticated browser URL for an Agentic Desktop or Hermes app.
+    #[command(alias = "app")]
+    Desktop { vmid: u32 },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Preset {
+    /// 2 vCPU, 4 GB RAM, 150 GB NVMe, NixOS 25.11 + XFCE + Firefox + noVNC (~$20/mo).
+    AgenticDesktop,
+    /// 1 vCPU, 2 GB RAM, 25 GB NVMe, NixOS 25.11 + Hermes AI agent dashboard.
+    Hermes,
+    /// 1 vCPU, 2 GB RAM, 25 GB NVMe, minimal NixOS 25.11 server.
+    Micro,
+}
+
+impl Preset {
+    fn id(self) -> &'static str {
+        match self {
+            Preset::AgenticDesktop => "agentic-desktop",
+            Preset::Hermes => "hermes",
+            Preset::Micro => "micro",
+        }
+    }
 }
 
 #[derive(clap::Args)]
 struct DeployArgs {
+    /// Starter preset (sets defaults for vCPU, RAM, disk, OS, and app; explicit flags override).
+    #[arg(long, value_enum)]
+    preset: Option<Preset>,
     /// CPU generation.
     #[arg(long, value_enum, default_value_t = Class::Zen2)]
     cpu: Class,
-    /// vCPUs: 0.25, 0.5, 1, 2, 4, 8, 16 or 32.
-    #[arg(long, default_value_t = 1.0)]
-    vcpu: f64,
-    /// Memory in GB: 0.5, 1, 2, 4 … 128.
-    #[arg(long, default_value_t = 2.0)]
-    ram: f64,
-    /// Total NVMe in GB (25 included, up to 2048).
-    #[arg(long, default_value_t = 25)]
-    disk: u32,
+    /// vCPUs: 0.25, 0.5, 1, 2, 4, 8, 16 or 32 (default: 1, or 2 for agentic-desktop).
+    #[arg(long)]
+    vcpu: Option<f64>,
+    /// Memory in GB: 0.5, 1, 2, 4 … 128 (default: 2, or 4 for agentic-desktop).
+    #[arg(long)]
+    ram: Option<f64>,
+    /// Total NVMe in GB: 25..2048 (default: 25, or 150 for agentic-desktop).
+    #[arg(long)]
+    disk: Option<u32>,
+    /// Operating system image: nixos (default) or debian.
+    #[arg(long)]
+    os: Option<String>,
+    /// Pre-installed browser app: desktop, hermes, or none.
+    #[arg(long)]
+    app: Option<String>,
+    /// Sovereign mode: zero Rotko management SSH key injected (SSH-only, no managed app gateway).
+    #[arg(long)]
+    sovereign: bool,
     /// Pinned cores instead of shared (1 vCPU or more).
     #[arg(long)]
     dedicated: bool,
@@ -98,17 +152,17 @@ struct DeployArgs {
 
 /// Pay a Zcash invoice from your own zcli wallet, without leaving the terminal.
 #[derive(clap::Args, Clone)]
-struct ZcliPay {
+pub(crate) struct ZcliPay {
     /// Pay the shielded invoice with `zcli tx send` (your zcli wallet must hold
     /// the amount plus the network fee).
     #[arg(long)]
-    pay_with_zcli: bool,
+    pub(crate) pay_with_zcli: bool,
     /// Build and prove the zcli payment but don't broadcast it.
     #[arg(long, requires = "pay_with_zcli")]
-    dry_run_payment: bool,
+    pub(crate) dry_run_payment: bool,
     /// zcli binary.
     #[arg(long, env = "ROTKO_ZCLI", default_value = "zcli")]
-    zcli_bin: String,
+    pub(crate) zcli_bin: String,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -148,167 +202,9 @@ impl Pay {
     }
 }
 
-#[derive(Serialize, Deserialize)]
-struct Session {
-    token: String,
-    identity: String,
-    expires_at: i64,
-    api: String,
-}
-
-struct Client {
-    api: String,
-    http: reqwest::blocking::Client,
-    token: Option<String>,
-}
-
-impl Client {
-    fn new(api: &str) -> Result<Self> {
-        Ok(Self {
-            api: api.trim_end_matches('/').to_string(),
-            http: reqwest::blocking::Client::builder()
-                .user_agent(concat!("rotko-cli/", env!("CARGO_PKG_VERSION")))
-                .timeout(Duration::from_secs(60))
-                .build()?,
-            token: None,
-        })
-    }
-
-    fn call(&self, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<Value> {
-        let mut req = self.http.request(method, format!("{}{path}", self.api));
-        if let Some(t) = &self.token {
-            req = req.bearer_auth(t);
-        }
-        if let Some(b) = body {
-            req = req.json(&b);
-        }
-        let res = req.send().with_context(|| format!("can't reach {}", self.api))?;
-        let status = res.status();
-        let v: Value = res.json().unwrap_or(Value::Null);
-        if !status.is_success() {
-            let msg = v["message"].as_str().or(v["error"].as_str()).unwrap_or("request failed");
-            let msg = msg.strip_prefix("bad request: ").unwrap_or(msg);
-            if status.as_u16() == 401 {
-                bail!("{msg} (run `rotko auth`)");
-            }
-            bail!("{msg}");
-        }
-        Ok(v)
-    }
-
-    fn get(&self, path: &str) -> Result<Value> {
-        self.call(reqwest::Method::GET, path, None)
-    }
-
-    fn post(&self, path: &str, body: Value) -> Result<Value> {
-        self.call(reqwest::Method::POST, path, Some(body))
-    }
-}
-
-fn session_path() -> Result<PathBuf> {
-    Ok(dirs::config_dir()
-        .ok_or_else(|| anyhow!("no config directory"))?
-        .join("rotko")
-        .join("session.json"))
-}
-
-fn load_session(api: &str) -> Option<Session> {
-    let s: Session = serde_json::from_str(&std::fs::read_to_string(session_path().ok()?).ok()?).ok()?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()?
-        .as_secs() as i64;
-    (s.api == api && s.expires_at > now).then_some(s)
-}
-
-fn save_session(s: &Session) -> Result<()> {
-    let p = session_path()?;
-    std::fs::create_dir_all(p.parent().unwrap())?;
-    let mut f = std::fs::OpenOptions::new().create(true).write(true).truncate(true).open(&p)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    }
-    f.write_all(serde_json::to_string_pretty(s)?.as_bytes())?;
-    Ok(())
-}
-
-/// The public key file to use, explicit or the first common default.
-fn pubkey_path(explicit: &Option<PathBuf>) -> Result<PathBuf> {
-    if let Some(p) = explicit {
-        return Ok(p.clone());
-    }
-    let ssh = dirs::home_dir().ok_or_else(|| anyhow!("no home directory"))?.join(".ssh");
-    for name in ["id_ed25519.pub", "id_ecdsa.pub", "id_rsa.pub"] {
-        let p = ssh.join(name);
-        if p.exists() {
-            return Ok(p);
-        }
-    }
-    bail!("no SSH key found in ~/.ssh. Create a separate one with `ssh-keygen -t ed25519 -f ~/.ssh/rotko` (your other keys stay untouched) and pass --key ~/.ssh/rotko.pub")
-}
-
-/// Sign `message` with ssh-keygen. Uses the private key next to the .pub when
-/// present; otherwise ssh-keygen finds the key in ssh-agent from the .pub.
-fn ssh_sign(pubkey: &Path, message: &str) -> Result<String> {
-    let private = pubkey.with_extension("");
-    let key_arg = if pubkey.extension().is_some_and(|e| e == "pub") && private.exists() {
-        private
-    } else {
-        pubkey.to_path_buf()
-    };
-    let mut child = Command::new("ssh-keygen")
-        .args(["-Y", "sign", "-n", SSH_NAMESPACE, "-f"])
-        .arg(&key_arg)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("ssh-keygen not found (install OpenSSH)")?;
-    child.stdin.take().unwrap().write_all(message.as_bytes())?;
-    let out = child.wait_with_output()?;
-    if !out.status.success() {
-        bail!(
-            "ssh-keygen could not sign with {}: {}",
-            key_arg.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(String::from_utf8(out.stdout)?)
-}
-
-fn auth(c: &Client, key: &Option<PathBuf>) -> Result<Session> {
-    let path = pubkey_path(key)?;
-    let public_key = std::fs::read_to_string(&path)
-        .with_context(|| format!("can't read {}", path.display()))?
-        .trim()
-        .to_string();
-    let ch = c.post("/v1/auth/ssh/challenge", json!({ "public_key": public_key }))?;
-    let message = ch["message"].as_str().ok_or_else(|| anyhow!("bad challenge"))?;
-    let signature = ssh_sign(&path, message)?;
-    let s = c.post(
-        "/v1/auth/ssh/verify",
-        json!({ "public_key": public_key, "signature": signature }),
-    )?;
-    let session = Session {
-        token: s["token"].as_str().unwrap_or_default().to_string(),
-        identity: s["identity"].as_str().unwrap_or_default().to_string(),
-        expires_at: s["expires_at"].as_i64().unwrap_or(0),
-        api: c.api.clone(),
-    };
-    save_session(&session)?;
-    Ok(session)
-}
-
 /// A signed-in client: reuses the cached session, else signs in now.
-fn signed_in(cli: &Cli) -> Result<Client> {
-    let mut c = Client::new(&cli.api)?;
-    let s = match load_session(&c.api) {
-        Some(s) => s,
-        None => auth(&c, &cli.key)?,
-    };
-    c.token = Some(s.token);
+pub(crate) fn signed_in(cli: &Cli) -> Result<Client> {
+    let (c, _) = Client::sign_in_or_cached(&cli.api, &cli.key)?;
     Ok(c)
 }
 
@@ -337,12 +233,9 @@ fn print(json_out: bool, v: &Value, text: impl FnOnce()) {
 }
 
 fn wait_for_order(c: &Client, id: &str, quiet: bool) -> Result<Value> {
-    let mut last = String::new();
-    for _ in 0..450 {
-        let o = c.get(&format!("/v1/orders/{id}"))?;
-        let status = o["status"].as_str().unwrap_or("").to_string();
-        if status != last && !quiet {
-            eprintln!("  {}", match status.as_str() {
+    c.wait_for_order(id, 450, Duration::from_secs(4), |status| {
+        if !quiet {
+            eprintln!("  {}", match status {
                 "pending_payment" => "waiting for payment…",
                 "paid" => "payment confirmed",
                 "provisioning" => "starting your server…",
@@ -350,46 +243,38 @@ fn wait_for_order(c: &Client, id: &str, quiet: bool) -> Result<Value> {
                 "failed" => "failed",
                 other => other,
             });
-            last = status.clone();
         }
-        match status.as_str() {
-            "active" => return Ok(o),
-            "failed" => bail!("provisioning failed for order {id}; contact support@rotko.net"),
-            "expired" => bail!("order {id} expired"),
-            _ => std::thread::sleep(Duration::from_secs(4)),
-        }
-    }
-    bail!("still waiting; check later with `rotko status {id}`")
+    })
 }
 
-fn find_vm(c: &Client, vmid: u32) -> Result<Value> {
-    let vms = c.get("/v1/me/vms")?;
-    vms.as_array()
-        .and_then(|a| a.iter().find(|v| v["vmid"].as_u64() == Some(vmid as u64)).cloned())
-        .ok_or_else(|| anyhow!("no server {vmid} on your account"))
-}
-
-/// How to reach a server: its IPv6 address, else the IPv4 SSH gateway.
-fn ssh_command(vm: &Value) -> Option<String> {
-    match vm["ipv6"].as_str().filter(|a| !a.is_empty()) {
-        Some(ip) => Some(format!("ssh root@{ip}")),
-        None => vm["ssh_gateway"]["command"].as_str().map(str::to_string),
-    }
+pub(crate) fn find_vm(c: &Client, vmid: u32) -> Result<Value> {
+    c.get_vm(vmid)
 }
 
 fn run(cli: Cli) -> Result<()> {
     match &cli.cmd {
         Cmd::Auth => {
-            let c = Client::new(&cli.api)?;
-            let s = auth(&c, &cli.key)?;
+            let mut c = Client::new(&cli.api)?;
+            let s = c.authenticate_ssh(&cli.key)?;
             print(cli.json, &json!({ "identity": s.identity }), || {
                 println!("Signed in as {}", s.identity)
             });
         }
+        Cmd::Token => {
+            let c = signed_in(&cli)?;
+            let tok = c.token().unwrap_or_default().to_string();
+            print(cli.json, &json!({ "token": tok, "api": cli.api }), || {
+                println!("{tok}");
+            });
+        }
+        Cmd::Mcp => {
+            mcp::run_stdio(&cli)?;
+        }
         Cmd::Price => {
             let cat = Client::new(&cli.api)?.get("/v1/catalog")?;
             let r = &cat["rates"];
-            print(cli.json, r, || {
+            let out = json!({ "rates": r, "presets": presets_json(), "os_images": cat["os_images"] });
+            print(cli.json, &out, || {
                 println!("per month         shared   dedicated");
                 for (id, label) in [("zen2", "Zen 2"), ("zen3", "Zen 3"), ("zen4", "Zen 4")] {
                     let cls = &r["classes"][id];
@@ -410,6 +295,10 @@ fn run(cli: Cli) -> Result<()> {
                     l["servers"],
                     l["months"]
                 );
+                println!("\nPresets:");
+                println!("  --preset agentic-desktop  2 vCPU · 4 GB RAM · 150 GB NVMe · NixOS + XFCE + noVNC  ($20.40/mo list)");
+                println!("  --preset hermes           1 vCPU · 2 GB RAM · 25 GB NVMe  · NixOS + Hermes agent  ($7.45/mo list)");
+                println!("  --preset micro            1 vCPU · 2 GB RAM · 25 GB NVMe  · minimal NixOS         ($7.45/mo list)");
             });
         }
         Cmd::Trial => {
@@ -477,13 +366,20 @@ fn run(cli: Cli) -> Result<()> {
             let status = Command::new(prog).args(parts).status()?;
             std::process::exit(status.code().unwrap_or(1));
         }
+        Cmd::Desktop { vmid } => {
+            let c = signed_in(&cli)?;
+            let ticket = c.post(&format!("/v1/me/vms/{vmid}/app-ticket"), json!({}))?;
+            print(cli.json, &ticket, || {
+                println!("{}", ticket["url"].as_str().unwrap_or(""));
+            });
+        }
     }
     Ok(())
 }
 
 /// Send the exact invoice amount to the order's shielded address with zcli.
 /// Returns the txid (or the dry-run report).
-fn zcli_pay(z: &ZcliPay, order: &Value, quiet: bool) -> Result<Value> {
+pub(crate) fn zcli_pay(z: &ZcliPay, order: &Value, quiet: bool) -> Result<Value> {
     let p = &order["payment"];
     if p["method"].as_str() != Some("zcash") {
         bail!("order {} isn't a Zcash order; --pay-with-zcli only pays Zcash invoices", order["id"]);
@@ -563,28 +459,49 @@ fn deploy(cli: &Cli, a: &DeployArgs) -> Result<()> {
     let c = signed_in(cli)?;
     let key = std::fs::read_to_string(pubkey_path(&cli.key)?)?;
     let mode = if a.dedicated { "dedicated" } else { "shared" };
-    let mut config = json!({
+    let mut spec = json!({
         "node_class": a.cpu.id(),
         "cpu_mode": mode,
-        "vcpu": a.vcpu,
-        "ram_gb": a.ram,
-        "extra_nvme_gb": a.disk.saturating_sub(25),
-        "traffic_tb": 1,
         "ipv4": a.ipv4,
-        "os": "debian",
-        "ssh_key": key.trim(),
+        "access_mode": if a.sovereign { "sovereign" } else { "managed" },
     });
-    if let Some(n) = &a.name {
-        config["hostname"] = json!(n);
+    if let Some(p) = a.preset {
+        spec["preset"] = json!(p.id());
     }
+    if let Some(v) = a.vcpu {
+        spec["vcpu"] = json!(v);
+    }
+    if let Some(r) = a.ram {
+        spec["ram_gb"] = json!(r);
+    }
+    if let Some(d) = a.disk {
+        spec["disk_gb"] = json!(d);
+    }
+    if let Some(os) = &a.os {
+        spec["os"] = json!(os);
+    }
+    if let Some(app) = &a.app {
+        spec["app"] = json!(app);
+    }
+    if let Some(n) = &a.name {
+        spec["hostname"] = json!(n);
+    }
+    let config = build_vm_config_from_json(&spec, Some(key.trim()));
 
     if !a.yes && !cli.json {
+        let disk_total = 25 + config["extra_nvme_gb"].as_u64().unwrap_or(0);
+        let os_lbl = config["os"].as_str().unwrap_or("nixos");
+        let app_lbl = config
+            .get("app")
+            .and_then(Value::as_str)
+            .map(|x| format!(" + {x}"))
+            .unwrap_or_default();
         eprintln!(
-            "{} vCPU {mode} {}, {} GB memory, {} GB NVMe{}. Order and show payment? [Y/n] ",
-            a.vcpu,
+            "{} vCPU {mode} {}, {} GB memory, {} GB NVMe, {os_lbl}{app_lbl}{}. Order and show payment? [Y/n] ",
+            config["vcpu"],
             a.cpu.id(),
-            a.ram,
-            a.disk.max(25),
+            config["ram_gb"],
+            disk_total,
             if a.ipv4 { ", IPv4" } else { "" }
         );
         let mut line = String::new();

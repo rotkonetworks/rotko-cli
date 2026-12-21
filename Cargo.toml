@@ -6,6 +6,10 @@ description = "Deploy and manage Rotko Cloud servers from the terminal, signed i
 license = "MIT"
 repository = "https://github.com/rotkonetworks/rotko-cli"
 
+[lib]
+name = "rotko"
+path = "src/lib.rs"
+
 [[bin]]
 name = "rotko"
 path = "src/main.rs"

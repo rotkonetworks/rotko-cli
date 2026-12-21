@@ -64,7 +64,52 @@ with the exact invoice amount. An order left unpaid can be paid later with
 `rotko pay <order-id> --pay-with-zcli`. Use `ROTKO_ZCLI` to point at another
 zcli binary. With `--json`, failures exit 1 and print `{"error": "..."}`.
 
-## Build
+## Rust library
+
+Add `rotko` directly from git to embed Rotko Cloud rentals in your own Rust CLI:
+
+```toml
+[dependencies]
+rotko = { git = "https://github.com/rotkonetworks/rotko-cli" }
+```
+
+```rust
+use std::time::Duration;
+use rotko::{Client, PayMethod, Preset, VmConfig, DEFAULT_API_URL, ssh_command};
+
+fn main() -> anyhow::Result<()> {
+    // Reuses ~/.config/rotko/session.json or signs a challenge via `ssh-keygen -Y sign`.
+    let (client, _session) = Client::sign_in_or_cached(DEFAULT_API_URL, &None)?;
+
+    let cfg = VmConfig::from_preset(Preset::Micro, Some("ssh-ed25519 AAAA..."))
+        .disk_gb(50)
+        .ipv4(true);
+    let quote = client.quote(&cfg.to_json())?;
+    println!("quote: ${}/mo", quote["price_usd_month"]);
+
+    let order = client.create_order(&cfg, PayMethod::Zcash)?;
+    let order_id = order["id"].as_str().unwrap();
+    println!("pay {} zatoshi to {}", order["payment"]["amount"], order["payment"]["destination"]);
+
+    let active = client.wait_for_order(order_id, 450, Duration::from_secs(4), |s| eprintln!("  {s}"))?;
+    let vmid = active["vmid"].as_u64().unwrap() as u32;
+    let vm = client.get_vm(vmid)?;
+    println!("ready: {:?}", ssh_command(&vm));
+
+    // Later:
+    let _vms = client.list_vms()?;
+    let _ = client.delete_vm(vmid)?;
+    Ok(())
+}
+```
+
+## Install
+
+```sh
+cargo install --git https://github.com/rotkonetworks/rotko-cli
+```
+
+Or build from a local checkout:
 
 ```sh
 cargo build --release   # target/release/rotko

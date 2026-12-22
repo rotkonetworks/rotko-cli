@@ -3,9 +3,9 @@ name = "rotko-client"
 description = "Proto-typed client for the Rotko Cloud API (https://api.rotko.net)"
 version = "0.1.0"
 edition = "2021"
-publish = false
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/rotkonetworks/rotko-cli"
+readme = "README.md"
 
 [lib]
 name = "rotko_client"

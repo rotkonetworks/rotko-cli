@@ -235,14 +235,17 @@ fn print(json_out: bool, v: &Value, text: impl FnOnce()) {
 fn wait_for_order(c: &Client, id: &str, quiet: bool) -> Result<Value> {
     c.wait_for_order(id, 450, Duration::from_secs(4), |status| {
         if !quiet {
-            eprintln!("  {}", match status {
-                "pending_payment" => "waiting for payment…",
-                "paid" => "payment confirmed",
-                "provisioning" => "starting your server…",
-                "active" => "ready",
-                "failed" => "failed",
-                other => other,
-            });
+            eprintln!(
+                "  {}",
+                match status {
+                    "pending_payment" => "waiting for payment…",
+                    "paid" => "payment confirmed",
+                    "provisioning" => "starting your server…",
+                    "active" => "ready",
+                    "failed" => "failed",
+                    other => other,
+                }
+            );
         }
     })
 }
@@ -273,7 +276,8 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Price => {
             let cat = Client::new(&cli.api)?.get("/v1/catalog")?;
             let r = &cat["rates"];
-            let out = json!({ "rates": r, "presets": presets_json(), "os_images": cat["os_images"] });
+            let out =
+                json!({ "rates": r, "presets": presets_json(), "os_images": cat["os_images"] });
             print(cli.json, &out, || {
                 println!("per month         shared   dedicated");
                 for (id, label) in [("zen2", "Zen 2"), ("zen3", "Zen 3"), ("zen4", "Zen 4")] {
@@ -284,10 +288,24 @@ fn run(cli: Cli) -> Result<()> {
                         usd(cls["dedicated"].as_f64().unwrap_or(0.0))
                     );
                 }
-                println!("memory per GB     {:>7}", usd(r["ram_gb"].as_f64().unwrap_or(0.0)));
-                println!("NVMe per GB       {:>7}  (over {} GB)", usd(r["disk_gb"].as_f64().unwrap_or(0.0)), r["included_disk_gb"].as_f64().unwrap_or(0.0));
-                println!("IPv4              {:>7}", usd(r["ipv4"].as_f64().unwrap_or(0.0)));
-                println!("traffic per TB    {:>7}  (over {} TB)", usd(r["traffic_tb"].as_f64().unwrap_or(0.0)), r["included_traffic_tb"].as_f64().unwrap_or(0.0));
+                println!(
+                    "memory per GB     {:>7}",
+                    usd(r["ram_gb"].as_f64().unwrap_or(0.0))
+                );
+                println!(
+                    "NVMe per GB       {:>7}  (over {} GB)",
+                    usd(r["disk_gb"].as_f64().unwrap_or(0.0)),
+                    r["included_disk_gb"].as_f64().unwrap_or(0.0)
+                );
+                println!(
+                    "IPv4              {:>7}",
+                    usd(r["ipv4"].as_f64().unwrap_or(0.0))
+                );
+                println!(
+                    "traffic per TB    {:>7}  (over {} TB)",
+                    usd(r["traffic_tb"].as_f64().unwrap_or(0.0)),
+                    r["included_traffic_tb"].as_f64().unwrap_or(0.0)
+                );
                 let l = &r["launch"];
                 println!(
                     "\nLaunch offer: {}% off for the first {} servers, {} months.",
@@ -311,24 +329,45 @@ fn run(cli: Cli) -> Result<()> {
                 if let Some(gw) = t["ssh_gateway"]["command"].as_str() {
                     println!("  {gw}   (from an IPv4-only network)");
                 }
-                println!("Free for 30 minutes. Keep it with `rotko status {}` after paying.", t["keep"]["order_id"].as_str().unwrap_or(""));
+                println!(
+                    "Free for 30 minutes. Keep it with `rotko status {}` after paying.",
+                    t["keep"]["order_id"].as_str().unwrap_or("")
+                );
             });
         }
         Cmd::Deploy(a) => deploy(&cli, a)?,
-        Cmd::Pay { order, zcli, no_wait } => {
+        Cmd::Pay {
+            order,
+            zcli,
+            no_wait,
+        } => {
             let c = signed_in(&cli)?;
             let o = c.get(&format!("/v1/orders/{order}"))?;
             if o["status"].as_str() != Some("pending_payment") {
-                bail!("order {order} is {}, nothing to pay", o["status"].as_str().unwrap_or("?"));
+                bail!(
+                    "order {order} is {}, nothing to pay",
+                    o["status"].as_str().unwrap_or("?")
+                );
             }
             if !zcli.pay_with_zcli {
                 bail!("add --pay-with-zcli to pay from your zcli wallet");
             }
             let paid = zcli_pay(zcli, &o, cli.json)?;
             if zcli.dry_run_payment || *no_wait {
-                print(cli.json, &json!({ "order": o, "payment": paid, "dry_run": zcli.dry_run_payment }), || {
-                    println!("{}", if zcli.dry_run_payment { "Dry run OK. Nothing was sent." } else { "Payment sent." });
-                });
+                print(
+                    cli.json,
+                    &json!({ "order": o, "payment": paid, "dry_run": zcli.dry_run_payment }),
+                    || {
+                        println!(
+                            "{}",
+                            if zcli.dry_run_payment {
+                                "Dry run OK. Nothing was sent."
+                            } else {
+                                "Payment sent."
+                            }
+                        );
+                    },
+                );
                 return Ok(());
             }
             finish(&c, &cli, order, paid)?;
@@ -337,7 +376,12 @@ fn run(cli: Cli) -> Result<()> {
             let c = signed_in(&cli)?;
             let o = c.get(&format!("/v1/orders/{order}"))?;
             print(cli.json, &o, || {
-                println!("{}  {}  {}/mo", o["id"].as_str().unwrap_or(""), o["status"].as_str().unwrap_or(""), usd(o["price_usd_month"].as_f64().unwrap_or(0.0)));
+                println!(
+                    "{}  {}  {}/mo",
+                    o["id"].as_str().unwrap_or(""),
+                    o["status"].as_str().unwrap_or(""),
+                    usd(o["price_usd_month"].as_f64().unwrap_or(0.0))
+                );
             });
         }
         Cmd::Ls => {
@@ -351,8 +395,13 @@ fn run(cli: Cli) -> Result<()> {
                 for v in list {
                     println!(
                         "{:<6} {:<20} {:<8} {} vCPU  {} GB  {} GB  {}",
-                        v["vmid"], v["name"].as_str().unwrap_or(""), v["status"].as_str().unwrap_or("?"),
-                        v["vcpu"], v["ram_gb"], v["disk_gb"], v["ipv6"].as_str().unwrap_or("")
+                        v["vmid"],
+                        v["name"].as_str().unwrap_or(""),
+                        v["status"].as_str().unwrap_or("?"),
+                        v["vcpu"],
+                        v["ram_gb"],
+                        v["disk_gb"],
+                        v["ipv6"].as_str().unwrap_or("")
                     );
                 }
             });
@@ -382,7 +431,10 @@ fn run(cli: Cli) -> Result<()> {
 pub(crate) fn zcli_pay(z: &ZcliPay, order: &Value, quiet: bool) -> Result<Value> {
     let p = &order["payment"];
     if p["method"].as_str() != Some("zcash") {
-        bail!("order {} isn't a Zcash order; --pay-with-zcli only pays Zcash invoices", order["id"]);
+        bail!(
+            "order {} isn't a Zcash order; --pay-with-zcli only pays Zcash invoices",
+            order["id"]
+        );
     }
     let zat: u64 = p["amount"].as_str().unwrap_or("0").parse().unwrap_or(0);
     let dest = p["destination"].as_str().unwrap_or_default();
@@ -413,7 +465,10 @@ pub(crate) fn zcli_pay(z: &ZcliPay, order: &Value, quiet: bool) -> Result<Value>
         cmd.arg("--dry-run");
     }
     if !quiet {
-        eprintln!("  paying {zec} ZEC with zcli{}…", if z.dry_run_payment { " (dry run)" } else { "" });
+        eprintln!(
+            "  paying {zec} ZEC with zcli{}…",
+            if z.dry_run_payment { " (dry run)" } else { "" }
+        );
     }
     let out = cmd
         .stdin(Stdio::null())
@@ -445,13 +500,17 @@ fn finish(c: &Client, cli: &Cli, id: &str, extra: Value) -> Result<()> {
     let vmid = done["vmid"].as_u64().unwrap_or(0) as u32;
     let vm = find_vm(c, vmid).unwrap_or(json!({ "vmid": vmid }));
     let ssh = ssh_command(&vm);
-    print(cli.json, &json!({ "order": done, "vm": vm, "ssh": ssh, "payment": extra }), || {
-        println!("\nServer {vmid} is running.");
-        match &ssh {
-            Some(cmd) => println!("  {cmd}"),
-            None => println!("  Its address will show in `rotko ls` in a moment."),
-        }
-    });
+    print(
+        cli.json,
+        &json!({ "order": done, "vm": vm, "ssh": ssh, "payment": extra }),
+        || {
+            println!("\nServer {vmid} is running.");
+            match &ssh {
+                Some(cmd) => println!("  {cmd}"),
+                None => println!("  Its address will show in `rotko ls` in a moment."),
+            }
+        },
+    );
     Ok(())
 }
 
@@ -521,7 +580,8 @@ fn deploy(cli: &Cli, a: &DeployArgs) -> Result<()> {
     // Funded accounts skip the deposit: draw the balance or credit line.
     let account = c.get("/v1/me/account").unwrap_or(Value::Null);
     let on_credit = account["available_usd"].as_f64().unwrap_or(0.0) >= price
-        && c.post(&format!("/v1/me/orders/{id}/settle-credit"), json!({})).is_ok();
+        && c.post(&format!("/v1/me/orders/{id}/settle-credit"), json!({}))
+            .is_ok();
 
     // Pay from the local zcli wallet when asked (Zcash orders only).
     let mut paid = Value::Null;
@@ -531,10 +591,14 @@ fn deploy(cli: &Cli, a: &DeployArgs) -> Result<()> {
         }
         paid = zcli_pay(&a.zcli, &order, cli.json)?;
         if a.zcli.dry_run_payment {
-            print(cli.json, &json!({ "order": order, "payment": paid, "dry_run": true }), || {
-                println!("Dry run OK: the payment builds and proves. Nothing was sent.");
-                println!("Pay for real with `rotko pay {id} --pay-with-zcli`.");
-            });
+            print(
+                cli.json,
+                &json!({ "order": order, "payment": paid, "dry_run": true }),
+                || {
+                    println!("Dry run OK: the payment builds and proves. Nothing was sent.");
+                    println!("Pay for real with `rotko pay {id} --pay-with-zcli`.");
+                },
+            );
             return Ok(());
         }
     } else if !cli.json {
@@ -560,9 +624,13 @@ fn deploy(cli: &Cli, a: &DeployArgs) -> Result<()> {
         }
     }
     if a.no_wait {
-        print(cli.json, &json!({ "order": order, "payment": paid }), || {
-            println!("Check progress with `rotko status {id}`.");
-        });
+        print(
+            cli.json,
+            &json!({ "order": order, "payment": paid }),
+            || {
+                println!("Check progress with `rotko status {id}`.");
+            },
+        );
         return Ok(());
     }
     finish(&c, cli, &id, paid)

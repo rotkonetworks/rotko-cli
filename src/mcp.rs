@@ -127,7 +127,11 @@ fn read_default_pubkey(cli: &Cli, args: &Value) -> Result<String> {
 }
 
 fn require_confirm(args: &Value, action_desc: &str) -> Result<()> {
-    if args.get("confirm").and_then(Value::as_bool).unwrap_or(false) {
+    if args
+        .get("confirm")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
         Ok(())
     } else {
         bail!("refusing to {action_desc} without confirm=true")
@@ -360,7 +364,8 @@ fn call_tool(cli: &Cli, name: &str, args: Value) -> Result<Value> {
         "rotko_vm_manage" => {
             let vmid = args["vmid"]
                 .as_u64()
-                .ok_or_else(|| anyhow!("vmid (integer) is required"))? as u32;
+                .ok_or_else(|| anyhow!("vmid (integer) is required"))?
+                as u32;
             let action = args["action"]
                 .as_str()
                 .ok_or_else(|| anyhow!("action is required"))?;
@@ -376,7 +381,10 @@ fn call_tool(cli: &Cli, name: &str, args: Value) -> Result<Value> {
                     let name = args["name"]
                         .as_str()
                         .ok_or_else(|| anyhow!("name is required for rename"))?;
-                    c.post(&format!("/v1/me/vms/{vmid}/rename"), json!({ "name": name }))
+                    c.post(
+                        &format!("/v1/me/vms/{vmid}/rename"),
+                        json!({ "name": name }),
+                    )
                 }
                 "destroy" => c.delete_vm(vmid),
                 "desktop_url" | "app_url" => c.mint_app_url(vmid),
@@ -440,17 +448,24 @@ fn call_tool(cli: &Cli, name: &str, args: Value) -> Result<Value> {
                         .get("dry_run")
                         .and_then(Value::as_bool)
                         .unwrap_or(!confirmed);
-                    let size = args.get("size").or_else(|| args.get("size_gb"))
+                    let size = args
+                        .get("size")
+                        .or_else(|| args.get("size_gb"))
                         .and_then(Value::as_i64)
                         .ok_or_else(|| anyhow!("size (GB) is required for disk create"))?;
-                    let name = args.get("name")
+                    let name = args
+                        .get("name")
                         .and_then(Value::as_str)
                         .ok_or_else(|| anyhow!("name is required for disk create"))?
                         .to_string();
                     let body = proto::DiskCreate {
                         name,
                         size,
-                        description: args.get("description").and_then(Value::as_str).unwrap_or_default().to_string(),
+                        description: args
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
                         dry_run,
                     };
                     Ok(serde_json::to_value(c.create_disk(id, &body)?)?)

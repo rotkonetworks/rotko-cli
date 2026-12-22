@@ -1,0 +1,316 @@
+syntax = "proto3";
+
+package rotko.v1;
+
+// Rotko Cloud customer API. Field names match the JSON wire (snake_case).
+// Auth is POST /v1/auth/ssh/challenge and /v1/auth/ssh/verify (SSHSIG
+// namespace rotko.net). A Bearer token lasts 30 days.
+
+message ErrorBody {
+  string error = 1;
+  // enum: ObjectNotFound, ObjectAlreadyExists, InvalidRequest, Conflict, Unauthorized, TooManyRequests, InsufficientCapacity, Upstream, Timeout, Internal
+  string error_code = 2;
+  string message = 3;
+  string request_id = 4;
+}
+
+message SshChallengeRequest {
+  string public_key = 1;
+}
+
+message SshChallenge {
+  string message = 1;
+}
+
+message SshVerifyRequest {
+  string public_key = 1;
+  string signature = 2;
+}
+
+message Session {
+  string token = 1;
+  string identity = 2;
+  int64 expires_at = 3;
+  string api = 4;
+}
+
+message System {
+  string id = 1;
+  string title = 2;
+  string login_user = 3;
+  bool desktop = 4;
+}
+
+message App {
+  string kind = 1;
+  string title = 2;
+  double min_vcpu = 3;
+  double min_ram_gb = 4;
+  double min_disk_gb = 5;
+  repeated string systems = 6;
+}
+
+message NodeClass {
+  string id = 1;
+  string label = 2;
+  repeated string nodes = 3;
+  double price_multiplier = 4;
+  bool available = 5;
+}
+
+// Typed slice of GET /v1/catalog. Unknown catalog keys are ignored.
+message Catalog {
+  string currency = 1;
+  double zec_usd = 2;
+  bool ipv4_available = 3;
+  bool dedicated_available = 4;
+  bool confidential_available = 5;
+  int32 launch_remaining = 6;
+  repeated System systems = 7;
+  repeated App apps = 8;
+  repeated string os_images = 9;
+  repeated NodeClass node_classes = 10;
+}
+
+message VmConfig {
+  string node_class = 1;
+  string cpu_mode = 2;
+  double vcpu = 3;
+  double ram_gb = 4;
+  uint64 extra_nvme_gb = 5;
+  uint64 traffic_tb = 6;
+  bool ipv4 = 7;
+  string os = 8;
+  string access_mode = 9;
+  optional bool provider_key = 10;
+  optional string app = 11;
+  optional string ssh_key = 12;
+  optional string hostname = 13;
+}
+
+message TopupConfig {
+  double amount_usd = 1;
+}
+
+message OrderRequest {
+  string product = 1;
+  string email = 2;
+  string method = 3;
+  VmConfig config = 4;
+  TopupConfig topup = 5;
+}
+
+message Payment {
+  // Zatoshi. 1 ZEC = 100_000_000.
+  uint64 amount = 1;
+  string destination = 2;
+  string asset = 3;
+}
+
+message Order {
+  string id = 1;
+  string product = 2;
+  string status = 3;
+  string method = 4;
+  double price_usd_month = 5;
+  Payment payment = 6;
+  VmConfig config = 7;
+}
+
+message SettleCredit {
+  bool ok = 1;
+  string message = 2;
+  double balance_usd = 3;
+}
+
+message ServerAccess {
+  string vmid = 1;
+  string user = 2;
+  string ipv4 = 3;
+  string ipv6 = 4;
+  string ssh = 5;
+  string ssh_gateway_command = 6;
+  string hostname = 7;
+}
+
+message Account {
+  double balance_usd = 1;
+  double available_usd = 2;
+  string identity = 3;
+}
+
+message StatementEntry {
+  string id = 1;
+  string kind = 2;
+  double amount_usd = 3;
+  string memo = 4;
+  string time = 5;
+}
+
+message Statement {
+  repeated StatementEntry entries = 1;
+}
+
+message Instance {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  string hostname = 4;
+  double ncpus = 5;
+  int64 memory = 6;
+  int64 boot_disk_size = 7;
+  // enum: creating, running, stopped, rebuilding, failed, unknown
+  string run_state = 8;
+  string ipv6_address = 9;
+  string ipv6_prefix = 10;
+  optional string ipv4_address = 11;
+  string time_created = 12;
+  string time_modified = 13;
+}
+
+message InstancePage {
+  repeated Instance items = 1;
+  optional string next_page = 2;
+}
+
+message ResizeRequest {
+  optional double vcpu = 1;
+  optional double ram_gb = 2;
+  optional uint64 disk_gb = 3;
+}
+
+message Snapshot {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  string instance_id = 4;
+  // enum: ready
+  string state = 5;
+  string time_created = 6;
+  string time_modified = 7;
+}
+
+message SnapshotCreate {
+  string name = 1;
+  string description = 2;
+}
+
+message SnapshotPage {
+  repeated Snapshot items = 1;
+  optional string next_page = 2;
+}
+
+message Disk {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  string instance_id = 4;
+  int64 size = 5;
+  string device = 6;
+  bool boot = 7;
+  // enum: attached
+  string state = 8;
+}
+
+message DiskCreate {
+  string name = 1;
+  int64 size = 2;
+  string description = 3;
+  // Price the disk without creating it.
+  bool dry_run = 4;
+}
+
+message DiskPage {
+  repeated Disk items = 1;
+  optional string next_page = 2;
+}
+
+message DiskChange {
+  bool ok = 1;
+  double price_usd_month = 2;
+  Disk disk = 3;
+  // Settled now for the rest of the month: positive charged, negative given back.
+  double due_now_usd = 4;
+  bool dry_run = 5;
+}
+
+message SshKey {
+  string id = 1;
+  string name = 2;
+  string public_key = 3;
+  string fingerprint = 4;
+  string description = 5;
+  string time_created = 6;
+  string time_modified = 7;
+}
+
+message SshKeyCreate {
+  string name = 1;
+  string public_key = 2;
+  string description = 3;
+}
+
+message SshKeyPage {
+  repeated SshKey items = 1;
+  optional string next_page = 2;
+}
+
+message Image {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+  string os = 4;
+}
+
+message ImagePage {
+  repeated Image items = 1;
+  optional string next_page = 2;
+}
+
+message Vpc {
+  string id = 1;
+  string name = 2;
+  string description = 3;
+}
+
+message VpcCreate {
+  string name = 1;
+  string description = 2;
+}
+
+message VpcPage {
+  repeated Vpc items = 1;
+  optional string next_page = 2;
+}
+
+message FirewallRule {
+  string name = 1;
+  string action = 2;
+  string direction = 3;
+  string protocol = 4;
+  string cidr = 5;
+  uint32 port = 6;
+}
+
+message FirewallRules {
+  repeated FirewallRule rules = 1;
+}
+
+message DeleteResult {
+  bool ok = 1;
+  double refunded_usd = 2;
+}
+
+// Workload preset shipped with o-line. 16 GB RAM, 2 shared vCPU, 500 GB disk
+// (25 GB base + 475 GB extra NVMe), public IPv4, Debian.
+message WorkloadPreset {
+  string id = 1;
+  string title = 2;
+  double vcpu = 3;
+  double ram_gb = 4;
+  uint64 extra_nvme_gb = 5;
+  bool ipv4 = 6;
+  string os = 7;
+  string hostname = 8;
+  string bootstrap = 9;
+}

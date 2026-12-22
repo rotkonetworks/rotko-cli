@@ -28,6 +28,14 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+/// Protobuf-backed async client crate (rotko-client), canonical source of truth for Rotko API schemas.
+pub use rotko_client;
+
+/// Generated rotko.v1 protobuf types compiled from rotko-client/proto/rotko/v1/cloud.proto.
+pub mod proto {
+    pub use rotko_client::gen::v1::*;
+}
+
 /// Default Rotko Cloud API base URL.
 pub const DEFAULT_API_URL: &str = "https://api.rotko.net";
 
@@ -159,7 +167,10 @@ impl VmConfig {
             access_mode: "managed".into(),
             provider_key: None,
             app: app.map(str::to_string),
-            ssh_key: ssh_key.map(str::trim).filter(|s| !s.is_empty()).map(str::to_string),
+            ssh_key: ssh_key
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
             hostname: None,
         }
     }
@@ -200,6 +211,46 @@ impl VmConfig {
 
     pub fn to_json(&self) -> Value {
         serde_json::to_value(self).unwrap_or(Value::Null)
+    }
+}
+
+impl From<&VmConfig> for rotko_client::VmConfig {
+    fn from(c: &VmConfig) -> Self {
+        Self {
+            node_class: c.node_class.clone(),
+            cpu_mode: c.cpu_mode.clone(),
+            vcpu: c.vcpu,
+            ram_gb: c.ram_gb,
+            extra_nvme_gb: c.extra_nvme_gb,
+            traffic_tb: c.traffic_tb,
+            ipv4: c.ipv4,
+            os: c.os.clone(),
+            access_mode: c.access_mode.clone(),
+            provider_key: c.provider_key,
+            app: c.app.clone(),
+            ssh_key: c.ssh_key.clone(),
+            hostname: c.hostname.clone(),
+        }
+    }
+}
+
+impl From<&rotko_client::VmConfig> for VmConfig {
+    fn from(c: &rotko_client::VmConfig) -> Self {
+        Self {
+            node_class: c.node_class.clone(),
+            cpu_mode: c.cpu_mode.clone(),
+            vcpu: c.vcpu,
+            ram_gb: c.ram_gb,
+            extra_nvme_gb: c.extra_nvme_gb,
+            traffic_tb: c.traffic_tb,
+            ipv4: c.ipv4,
+            os: c.os.clone(),
+            access_mode: c.access_mode.clone(),
+            provider_key: c.provider_key,
+            app: c.app.clone(),
+            ssh_key: c.ssh_key.clone(),
+            hostname: c.hostname.clone(),
+        }
     }
 }
 
@@ -275,7 +326,9 @@ impl Client {
         if let Some(b) = body {
             req = req.json(&b);
         }
-        let res = req.send().with_context(|| format!("can't reach {}", self.api))?;
+        let res = req
+            .send()
+            .with_context(|| format!("can't reach {}", self.api))?;
         let status = res.status();
         let v: Value = res.json().unwrap_or(Value::Null);
         if !status.is_success() {
@@ -304,6 +357,10 @@ impl Client {
         self.call(reqwest::Method::DELETE, path, None)
     }
 
+    pub fn put(&self, path: &str, body: Value) -> Result<Value> {
+        self.call(reqwest::Method::PUT, path, Some(body))
+    }
+
     /// Perform SSH-key challenge-response sign-in, save the session to disk, and store the token.
     pub fn authenticate_ssh(&mut self, key: &Option<PathBuf>) -> Result<Session> {
         let path = default_pubkey_path(key)?;
@@ -311,8 +368,13 @@ impl Client {
             .with_context(|| format!("can't read {}", path.display()))?
             .trim()
             .to_string();
-        let ch = self.post("/v1/auth/ssh/challenge", json!({ "public_key": public_key }))?;
-        let message = ch["message"].as_str().ok_or_else(|| anyhow!("bad challenge"))?;
+        let ch = self.post(
+            "/v1/auth/ssh/challenge",
+            json!({ "public_key": public_key }),
+        )?;
+        let message = ch["message"]
+            .as_str()
+            .ok_or_else(|| anyhow!("bad challenge"))?;
         let signature = ssh_sign(&path, message)?;
         let s = self.post(
             "/v1/auth/ssh/verify",
@@ -412,7 +474,9 @@ impl Client {
             }
             match status.as_str() {
                 "active" => return Ok(o),
-                "failed" => bail!("provisioning failed for order {order_id}; contact support@rotko.net"),
+                "failed" => {
+                    bail!("provisioning failed for order {order_id}; contact support@rotko.net")
+                }
                 "expired" => bail!("order {order_id} expired"),
                 _ => std::thread::sleep(poll_interval),
             }
@@ -427,7 +491,10 @@ impl Client {
 
     /// Settle an existing order from account balance / credit line.
     pub fn settle_order_with_credit(&self, order_id: &str) -> Result<Value> {
-        self.post(&format!("/v1/me/orders/{order_id}/settle-credit"), json!({}))
+        self.post(
+            &format!("/v1/me/orders/{order_id}/settle-credit"),
+            json!({}),
+        )
     }
 
     /// Launch a free 30-minute trial VM authorized for `ssh_pubkey`.
@@ -444,7 +511,11 @@ impl Client {
     pub fn get_vm(&self, vmid: u32) -> Result<Value> {
         let vms = self.list_vms()?;
         vms.as_array()
-            .and_then(|a| a.iter().find(|v| v["vmid"].as_u64() == Some(vmid as u64)).cloned())
+            .and_then(|a| {
+                a.iter()
+                    .find(|v| v["vmid"].as_u64() == Some(vmid as u64))
+                    .cloned()
+            })
             .ok_or_else(|| anyhow!("no server {vmid} on your account"))
     }
 
@@ -462,6 +533,149 @@ impl Client {
     pub fn mint_app_url(&self, vmid: u32) -> Result<Value> {
         self.post(&format!("/v1/me/vms/{vmid}/app-ticket"), json!({}))
     }
+
+    // ---- Proto-typed (rotko.v1) API methods ----
+
+    /// Fetch /v1/catalog decoded into the rotko.v1.Catalog protobuf message.
+    pub fn catalog_proto(&self) -> Result<proto::Catalog> {
+        Ok(serde_json::from_value(self.catalog()?)?)
+    }
+
+    /// Fetch /v1/me/account decoded into rotko.v1.Account.
+    pub fn account_proto(&self) -> Result<proto::Account> {
+        Ok(serde_json::from_value(self.account()?)?)
+    }
+
+    /// Fetch /v1/me/statement decoded into rotko.v1.Statement.
+    pub fn statement(&self) -> Result<proto::Statement> {
+        let v = self.get("/v1/me/statement")?;
+        if v.get("entries").is_some() {
+            return Ok(serde_json::from_value(v)?);
+        }
+        if let Some(arr) = v.as_array() {
+            return Ok(proto::Statement {
+                entries: serde_json::from_value(Value::Array(arr.clone()))?,
+            });
+        }
+        Ok(proto::Statement::default())
+    }
+
+    /// List Oxide instances (GET /v1/instances).
+    pub fn instances(&self) -> Result<proto::InstancePage> {
+        Ok(serde_json::from_value(self.get("/v1/instances")?)?)
+    }
+
+    /// Fetch a single Oxide instance (GET /v1/instances/{id}).
+    pub fn instance(&self, id: &str) -> Result<proto::Instance> {
+        Ok(serde_json::from_value(
+            self.get(&format!("/v1/instances/{id}"))?,
+        )?)
+    }
+
+    /// Execute a power action (start, stop, reboot, rebuild) on an Oxide instance.
+    pub fn instance_power(&self, id: &str, action: &str) -> Result<proto::Instance> {
+        Ok(serde_json::from_value(self.post(
+            &format!("/v1/instances/{id}/{action}"),
+            json!({}),
+        )?)?)
+    }
+
+    /// Delete an Oxide instance (DELETE /v1/instances/{id}).
+    pub fn delete_instance(&self, id: &str) -> Result<proto::DeleteResult> {
+        Ok(serde_json::from_value(
+            self.delete(&format!("/v1/instances/{id}"))?,
+        )?)
+    }
+
+    /// List snapshots for an Oxide instance (GET /v1/instances/{id}/snapshots).
+    pub fn snapshots(&self, id: &str) -> Result<proto::SnapshotPage> {
+        Ok(serde_json::from_value(
+            self.get(&format!("/v1/instances/{id}/snapshots"))?,
+        )?)
+    }
+
+    /// Create a snapshot (POST /v1/instances/{id}/snapshots).
+    pub fn create_snapshot(
+        &self,
+        id: &str,
+        body: &proto::SnapshotCreate,
+    ) -> Result<proto::Snapshot> {
+        Ok(serde_json::from_value(self.post(
+            &format!("/v1/instances/{id}/snapshots"),
+            serde_json::to_value(body)?,
+        )?)?)
+    }
+
+    /// Restore a snapshot (POST /v1/instances/{id}/snapshots/{snapshot}/restore).
+    pub fn restore_snapshot(&self, id: &str, snapshot: &str) -> Result<proto::Instance> {
+        Ok(serde_json::from_value(self.post(
+            &format!("/v1/instances/{id}/snapshots/{snapshot}/restore"),
+            json!({}),
+        )?)?)
+    }
+
+    /// List disks attached to an Oxide instance (GET /v1/instances/{id}/disks).
+    pub fn disks(&self, id: &str) -> Result<proto::DiskPage> {
+        Ok(serde_json::from_value(
+            self.get(&format!("/v1/instances/{id}/disks"))?,
+        )?)
+    }
+
+    /// Create and attach a disk (POST /v1/instances/{id}/disks).
+    pub fn create_disk(&self, id: &str, body: &proto::DiskCreate) -> Result<proto::DiskChange> {
+        Ok(serde_json::from_value(self.post(
+            &format!("/v1/instances/{id}/disks"),
+            serde_json::to_value(body)?,
+        )?)?)
+    }
+
+    /// Get firewall rules for an Oxide instance (GET /v1/instances/{id}/firewall-rules).
+    pub fn firewall(&self, id: &str) -> Result<proto::FirewallRules> {
+        Ok(serde_json::from_value(
+            self.get(&format!("/v1/instances/{id}/firewall-rules"))?,
+        )?)
+    }
+
+    /// Replace firewall rules for an Oxide instance (PUT /v1/instances/{id}/firewall-rules).
+    pub fn put_firewall(
+        &self,
+        id: &str,
+        rules: &proto::FirewallRules,
+    ) -> Result<proto::FirewallRules> {
+        Ok(serde_json::from_value(self.put(
+            &format!("/v1/instances/{id}/firewall-rules"),
+            serde_json::to_value(rules)?,
+        )?)?)
+    }
+
+    /// List SSH keys on the account (GET /v1/me/ssh-keys).
+    pub fn ssh_keys(&self) -> Result<proto::SshKeyPage> {
+        Ok(serde_json::from_value(self.get("/v1/me/ssh-keys")?)?)
+    }
+
+    /// Register an SSH key (POST /v1/me/ssh-keys).
+    pub fn create_ssh_key(&self, body: &proto::SshKeyCreate) -> Result<proto::SshKey> {
+        Ok(serde_json::from_value(
+            self.post("/v1/me/ssh-keys", serde_json::to_value(body)?)?,
+        )?)
+    }
+
+    /// List available OS images (GET /v1/images).
+    pub fn images(&self) -> Result<proto::ImagePage> {
+        Ok(serde_json::from_value(self.get("/v1/images")?)?)
+    }
+
+    /// List VPCs (GET /v1/vpcs).
+    pub fn vpcs(&self) -> Result<proto::VpcPage> {
+        Ok(serde_json::from_value(self.get("/v1/vpcs")?)?)
+    }
+
+    /// Create a VPC (POST /v1/vpcs).
+    pub fn create_vpc(&self, body: &proto::VpcCreate) -> Result<proto::Vpc> {
+        Ok(serde_json::from_value(
+            self.post("/v1/vpcs", serde_json::to_value(body)?)?,
+        )?)
+    }
 }
 
 /// Path to the cached session file (`~/.config/rotko/session.json`).
@@ -474,7 +688,8 @@ pub fn session_path() -> Result<PathBuf> {
 
 /// Load a cached unexpired session for `api`, if present.
 pub fn load_session(api: &str) -> Option<Session> {
-    let s: Session = serde_json::from_str(&std::fs::read_to_string(session_path().ok()?).ok()?).ok()?;
+    let s: Session =
+        serde_json::from_str(&std::fs::read_to_string(session_path().ok()?).ok()?).ok()?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
@@ -602,6 +817,44 @@ pub fn presets_json() -> Value {
 /// Build an API `VmConfig` JSON object from a preset + explicit overrides (shared by CLI and MCP).
 pub fn build_vm_config_from_json(args: &Value, default_ssh_key: Option<&str>) -> Value {
     let preset = args.get("preset").and_then(Value::as_str).unwrap_or("");
+    if let Some(wp) = rotko_client::presets::preset_by_id(preset) {
+        let mut proto_cfg = rotko_client::presets::vm_config_from_preset(
+            &wp,
+            args.get("ssh_key")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .or(default_ssh_key),
+        );
+        if let Some(nc) = args.get("node_class").and_then(Value::as_str) {
+            proto_cfg.node_class = nc.to_string();
+        }
+        if let Some(cm) = args.get("cpu_mode").and_then(Value::as_str) {
+            proto_cfg.cpu_mode = cm.to_string();
+        }
+        if let Some(v) = args.get("vcpu").and_then(Value::as_f64) {
+            proto_cfg.vcpu = v;
+        }
+        if let Some(r) = args.get("ram_gb").and_then(Value::as_f64) {
+            proto_cfg.ram_gb = r;
+        }
+        if let Some(d) = args.get("disk_gb").and_then(Value::as_u64) {
+            proto_cfg.extra_nvme_gb = d.saturating_sub(25);
+        }
+        if let Some(ipv4) = args.get("ipv4").and_then(Value::as_bool) {
+            proto_cfg.ipv4 = ipv4;
+        }
+        if let Some(os) = args.get("os").and_then(Value::as_str) {
+            proto_cfg.os = os.to_string();
+        }
+        if let Some(h) = args
+            .get("hostname")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+        {
+            proto_cfg.hostname = Some(h.trim().to_string());
+        }
+        return VmConfig::from(&proto_cfg).to_json();
+    }
     let (def_vcpu, def_ram, def_disk, def_os, def_app): (f64, f64, u64, &str, Option<&str>) =
         match Preset::from_id(preset) {
             Some(Preset::AgenticDesktop) => (2.0, 4.0, 150, "nixos", Some("desktop")),

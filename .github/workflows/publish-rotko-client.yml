@@ -1,0 +1,72 @@
+# Publishes the rotko-client library only. The rotko CLI binary stays on the
+# GitHub release workflow and is not sent to crates.io.
+name: rotko-client crates.io
+
+on:
+  pull_request:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    name: cargo publish --dry-run -p rotko-client
+    runs-on: ubuntu-latest
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: install rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+          key: ${{ runner.os }}-rotko-client-publish-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-rotko-client-publish-
+
+      - name: dry-run publish rotko-client
+        run: cargo publish --dry-run --locked -p rotko-client
+
+  publish:
+    name: publish rotko-client
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: checkout
+        uses: actions/checkout@v4
+
+      - name: install rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: tag matches rotko-client version
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME#v}"
+          ver="$(cargo metadata --format-version 1 --no-deps --locked | python3 -c 'import json,sys; pkgs=json.load(sys.stdin)["packages"]; print(next(p["version"] for p in pkgs if p["name"]=="rotko-client"))')"
+          if [ "$tag" != "$ver" ]; then
+            echo "refusing to publish: tag v${tag} does not match rotko-client ${ver}"
+            exit 1
+          fi
+
+      - name: crates.io trusted publisher token
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+
+      - name: publish rotko-client
+        run: cargo publish --locked -p rotko-client
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
